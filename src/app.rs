@@ -3,6 +3,7 @@ mod history;
 
 use crate::ai;
 use crate::scan::{self, ChildEntry, Progress, Snapshot};
+use crate::search;
 use crate::store;
 use crate::classify;
 use crate::targets::{self, Group, Safety, Target};
@@ -554,7 +555,7 @@ impl App {
     }
 
     fn rows(&self, latest: &Snapshot) -> Vec<Row> {
-        let q = self.search.to_lowercase();
+        let q = search::norm(&self.search);
         let mut rows: Vec<Row> = latest
             .targets
             .iter()
@@ -563,9 +564,7 @@ impl App {
                 if self.group.is_some_and(|g| g != t.group) || self.filter.is_some_and(|f| f != t.safety) || !(r.bytes > 0 || r.note.is_some()) {
                     return None;
                 }
-                if !q.is_empty() && !t.name.to_lowercase().contains(&q) {
-                    return None;
-                }
+                search::hit(t, r, &q)?;
                 let (_, d7) = self.deltas(t.id);
                 Some(Row { t, bytes: r.bytes, note: r.note.clone(), d7, reclaim: reclaimable(t, r), sub: subtitle(t, r), leftovers: leftover_count(t, r) })
             })
@@ -704,7 +703,7 @@ impl App {
                     }
                 }
                 if self.page == Page::Overview {
-                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search locations").desired_width(200.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search locations and apps").desired_width(200.0));
                 }
             });
         });

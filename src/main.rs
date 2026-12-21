@@ -3,6 +3,7 @@ mod app;
 mod classify;
 mod logo;
 mod scan;
+mod search;
 mod store;
 mod targets;
 mod theme;
