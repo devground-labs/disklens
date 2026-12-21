@@ -1332,7 +1332,7 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, it)| it.bytes > 0)
-            .map(|(i, it)| (it, classify::classify(t.id, &reclaim::item_name(it)), base.as_ref().map(|(_, c)| c[i])))
+            .map(|(i, it)| (it, classify::classify(t.id, &reclaim::item_name(it)), base.as_ref().and_then(|(_, c)| c[i])))
             .collect();
         let mut by = [0u64; 4];
         let mut leftover = 0u64;
