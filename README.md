@@ -23,7 +23,8 @@ macOS lumps a lot of things into "System Data" and gives you no way to see what'
   - **Check first**: look inside before deleting
   - **Your files**: only you can decide
   - **Leave to macOS**: macOS frees it on its own
-- **Folder-by-folder breakdown** of caches and app data, with each folder matched to the app that owns it. Search also finds folders by name or owning app.
+- **Biggest to reclaim**: a ranked list of the largest things you can likely clear, across all locations. Click one to see how.
+- **Folder-by-folder breakdown** of caches and app data, with each folder matched to the app that owns it. Shows how much each folder grew or shrank since an earlier scan. Search also finds folders by name or owning app.
 - **Leftover detection**: flags data and caches from apps you've uninstalled.
 - **Installer cleanup**: finds `.dmg` / `.pkg` / `.xip` files and tells you whether the app is already installed.
 - **AI Storage**: finds local models (Ollama, LM Studio, Hugging Face and more), coding-assistant and chat-app data, and ML caches. Shows each model or folder with its size, how safe it is to remove, and when it last changed, plus the command to remove it.
