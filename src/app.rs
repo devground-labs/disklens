@@ -3,7 +3,7 @@ mod history;
 
 use crate::ai;
 use crate::scan::{self, ChildEntry, Progress, Snapshot};
-use crate::search;
+use crate::search::{self, Hit};
 use crate::store;
 use crate::classify;
 use crate::targets::{self, Group, Safety, Target};
@@ -397,6 +397,7 @@ struct Row {
     reclaim: u64,
     sub: String,
     leftovers: usize,
+    hit: Hit,
 }
 
 /// Bytes that can be cleared without losing anything: the whole location when it's Safe,
@@ -564,9 +565,9 @@ impl App {
                 if self.group.is_some_and(|g| g != t.group) || self.filter.is_some_and(|f| f != t.safety) || !(r.bytes > 0 || r.note.is_some()) {
                     return None;
                 }
-                search::hit(t, r, &q)?;
+                let hit = search::hit(t, r, &q)?;
                 let (_, d7) = self.deltas(t.id);
-                Some(Row { t, bytes: r.bytes, note: r.note.clone(), d7, reclaim: reclaimable(t, r), sub: subtitle(t, r), leftovers: leftover_count(t, r) })
+                Some(Row { t, bytes: r.bytes, note: r.note.clone(), d7, reclaim: reclaimable(t, r), sub: subtitle(t, r), leftovers: leftover_count(t, r), hit })
             })
             .collect();
         let (col, desc) = self.sort;
@@ -873,7 +874,7 @@ impl App {
         let rows = self.rows(latest);
         let max = rows.iter().map(|r| r.bytes).max().unwrap_or(1).max(1);
         let used = latest.disk.used().max(1);
-        let mut clicked: Option<&'static str> = None;
+        let mut clicked: Option<(&'static str, Hit)> = None;
         let mut new_sort = self.sort;
         let selected = self.selected;
         let sort = self.sort;
@@ -997,6 +998,21 @@ impl App {
                                 row.set_selected(selected == Some(r.t.id));
                                 row.col(|ui| {
                                     ui.add_space(10.0);
+                                    if let Hit::Inside(n) = r.hit {
+                                        // Badge first, so a long name truncates instead of pushing it out.
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.add_space(10.0);
+                                            // Not selectable: a click on the text has to reach the row.
+                                            let badge = RichText::new(if n == 1 { "1 match".to_string() } else { format!("{n} matches") }).size(11.0).color(p.accent);
+                                            ui.add(egui::Label::new(badge).selectable(false))
+                                                .on_hover_text("Folders or files inside that match your search.");
+                                            ui.add_space(8.0);
+                                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                ui.add(egui::Label::new(RichText::new(r.t.name).size(13.5)).truncate().selectable(false));
+                                            });
+                                        });
+                                        return;
+                                    }
                                     ui.add(egui::Label::new(RichText::new(r.t.name).size(13.5)).truncate());
                                     if r.leftovers > 0 {
                                         ui.add_space(8.0);
@@ -1030,7 +1046,7 @@ impl App {
                                 row.col(|ui| quiet_delta(ui, r.d7));
                                 let resp = row.response();
                                 if resp.clicked() {
-                                    clicked = Some(r.t.id);
+                                    clicked = Some((r.t.id, r.hit));
                                 }
                                 let pct = r.bytes as f64 * 100.0 / used as f64;
                                 let share = if pct >= 1.0 { format!("{pct:.0}% of used space") } else { "under 1% of used space".into() };
@@ -1053,8 +1069,11 @@ impl App {
             self.selected = None;
         }
         self.sort = new_sort;
-        if let Some(id) = clicked {
+        if let Some((id, hit)) = clicked {
             self.selected = if self.selected == Some(id) { None } else { Some(id) };
+            if self.selected.is_some() && matches!(hit, Hit::Inside(_)) {
+                self.tab = Tab::Inside;
+            }
             self.show_all_items = false;
             self.open_item = None;
         }
@@ -1205,7 +1224,7 @@ impl App {
 
     /// "What's inside": each subfolder as a compact row; click one for its owner, advice and command.
     fn breakdown(&mut self, ui: &mut egui::Ui, p: &Pal, t: &Target, r: &scan::TargetResult) {
-        let rows: Vec<(&scan::Item, classify::Info)> = r
+        let mut rows: Vec<(&scan::Item, classify::Info)> = r
             .items
             .iter()
             .filter(|it| it.bytes > 0)
@@ -1224,6 +1243,14 @@ impl App {
         parts.insert(1, (LEFTOVER, leftover, "Leftover"));
         stacked(ui, p, &parts);
         ui.add_space(8.0);
+        // The bar covers the whole location; the list narrows to what the search found.
+        let q = search::norm(&self.search);
+        if let Some(Hit::Inside(_)) = search::hit(t, r, &q) {
+            let all = rows.len();
+            rows.retain(|(it, _)| search::item_matches(t.id, &it.path, &q));
+            ui.label(RichText::new(format!("Showing {} of {all} matching \"{}\"", rows.len(), self.search.trim())).size(12.0).color(p.muted));
+            ui.add_space(4.0);
+        }
         let limit = if self.show_all_items { rows.len() } else { 15 };
         for (it, info) in rows.iter().take(limit) {
             let name = Path::new(&it.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
