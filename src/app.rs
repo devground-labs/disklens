@@ -1387,9 +1387,6 @@ impl App {
             let color = if info.leftover { LEFTOVER } else { theme::badge_colors(info.safety, p).0 };
             let status = if info.leftover { "Leftover" } else { info.safety.label() };
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
-            if open && self.item_scroll {
-                resp.scroll_to_me(Some(Align::TOP));
-            }
             if open || resp.hovered() {
                 ui.painter().rect_filled(rect, 6.0, p.hover);
             }
@@ -1420,7 +1417,7 @@ impl App {
                 self.open_item = if open { None } else { Some(it.path.clone()) };
             }
             if open {
-                egui::Frame::new().fill(p.window).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                let details = egui::Frame::new().fill(p.window).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
@@ -1448,6 +1445,10 @@ impl App {
                         }
                     });
                 });
+                if self.item_scroll {
+                    // Only as far as needed, so the top of the tab stays visible when it can.
+                    ui.scroll_to_rect(rect.union(details.response.rect), None);
+                }
                 ui.add_space(4.0);
             }
         }
