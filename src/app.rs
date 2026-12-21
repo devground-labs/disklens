@@ -1352,6 +1352,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.add_space(8.0); // lines up with the sizes, clear of the scroll bar
                     for (label, growth) in [("Growth", true), ("Size", false)] {
                         let text = RichText::new(label).size(12.0).color(if self.inside_growth == growth { p.accent } else { p.muted });
                         if ui.add(egui::Label::new(text).selectable(false).sense(Sense::click())).on_hover_text("Sort by this").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
