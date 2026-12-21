@@ -1258,7 +1258,8 @@ impl App {
         ui.add_space(14.0);
         ui.label(RichText::new("Biggest to reclaim").size(17.0).strong());
         ui.label(RichText::new(fmt_bytes(wins.iter().map(|w| w.bytes).sum())).size(28.0).strong().color(p.good));
-        ui.label(RichText::new("Likely safe to clear. Click one to see how.").size(12.0).color(p.muted));
+        let hint = if wins.iter().any(|w| w.leftover) { "Likely safe to clear, but check leftovers first. Click one to see how." } else { "Likely safe to clear. Click one to see how." };
+        ui.label(RichText::new(hint).size(12.0).color(p.muted));
         ui.add_space(8.0);
         let mut clicked = None;
         egui::ScrollArea::vertical().id_salt("wins").auto_shrink([false, false]).show(ui, |ui| {
