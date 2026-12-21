@@ -1347,7 +1347,10 @@ impl App {
         parts.insert(1, (LEFTOVER, leftover, "Leftover"));
         stacked(ui, p, &parts);
         ui.add_space(8.0);
-        let since = base.as_ref().map(|(ts, _)| format!("since the scan {}", ago(scan::now().saturating_sub(*ts))));
+        let since = base.as_ref().map(|(ts, _)| match scan::now().saturating_sub(*ts) {
+            0..=59 => "since the scan a moment ago".to_string(),
+            secs => format!("since the scan {}", ago(secs)),
+        });
         if let Some(since) = &since {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
