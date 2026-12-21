@@ -2,6 +2,7 @@ mod ai_storage;
 mod history;
 
 use crate::ai;
+use crate::change;
 use crate::scan::{self, ChildEntry, Progress, Snapshot};
 use crate::reclaim::{self, reclaimable};
 use crate::search::{self, Hit};
@@ -99,6 +100,8 @@ pub struct App {
     open_item: Option<String>,
     /// Scroll the open folder into view on the next frame.
     item_scroll: bool,
+    /// Sort the "Inside" list by growth instead of size.
+    inside_growth: bool,
     fda_hidden: bool,
     explore_path: PathBuf,
     explore: Arc<Mutex<ExploreState>>,
@@ -510,6 +513,7 @@ impl App {
             },
             open_item: None,
             item_scroll: false,
+            inside_growth: false,
             fda_hidden: false,
             explore_path: dirs::home_dir().unwrap_or_else(|| "/".into()),
             explore: Arc::new(Mutex::new(ExploreState::Idle)),
@@ -1307,6 +1311,7 @@ impl App {
                     self.search.clear();
                 }
                 self.tab = Tab::Inside;
+                self.inside_growth = false;
                 self.show_all_items = show_all;
                 self.open_item = Some(it.path.clone());
                 self.item_scroll = true;
@@ -1319,15 +1324,19 @@ impl App {
 
     /// "What's inside": each subfolder as a compact row; click one for its owner, advice and command.
     fn breakdown(&mut self, ui: &mut egui::Ui, p: &Pal, t: &Target, r: &scan::TargetResult) {
-        let mut rows: Vec<(&scan::Item, classify::Info)> = r
+        let limit = if t.kind == targets::Kind::Installers { scan::MAX_INSTALLERS } else { scan::MAX_ITEMS };
+        // Time of the scan compared with, and the change of each item since.
+        let base = change::baseline(&self.history, t.id).map(|(ts, b)| (ts, change::changes(b, r, limit)));
+        let mut rows: Vec<(&scan::Item, classify::Info, Option<change::Change>)> = r
             .items
             .iter()
-            .filter(|it| it.bytes > 0)
-            .map(|it| (it, classify::classify(t.id, Path::new(&it.path).file_name().map(|n| n.to_string_lossy()).as_deref().unwrap_or(""))))
+            .enumerate()
+            .filter(|(_, it)| it.bytes > 0)
+            .map(|(i, it)| (it, classify::classify(t.id, &reclaim::item_name(it)), base.as_ref().map(|(_, c)| c[i])))
             .collect();
         let mut by = [0u64; 4];
         let mut leftover = 0u64;
-        for (it, info) in &rows {
+        for (it, info, _) in &rows {
             if info.leftover {
                 leftover += it.bytes;
             } else {
@@ -1338,17 +1347,42 @@ impl App {
         parts.insert(1, (LEFTOVER, leftover, "Leftover"));
         stacked(ui, p, &parts);
         ui.add_space(8.0);
+        let since = base.as_ref().map(|(ts, _)| format!("since the scan {}", ago(scan::now().saturating_sub(*ts))));
+        if let Some(since) = &since {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for (label, growth) in [("Growth", true), ("Size", false)] {
+                        let text = RichText::new(label).size(12.0).color(if self.inside_growth == growth { p.accent } else { p.muted });
+                        if ui.add(egui::Label::new(text).selectable(false).sense(Sense::click())).on_hover_text("Sort by this").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            self.inside_growth = growth;
+                        }
+                        if growth {
+                            ui.label(RichText::new("|").size(12.0).color(p.muted));
+                        }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(format!("Changes {since}")).size(12.0).color(p.muted)).truncate());
+                    });
+                });
+            });
+            ui.add_space(4.0);
+        }
         // The bar covers the whole location; the list narrows to what the search found.
         let q = search::norm(&self.search);
         if let Some(Hit::Inside(_)) = search::hit(t, r, &q) {
             let all = rows.len();
-            rows.retain(|(it, _)| search::item_matches(t.id, &it.path, &q));
+            rows.retain(|(it, ..)| search::item_matches(t.id, &it.path, &q));
             ui.label(RichText::new(format!("Showing {} of {all} matching \"{}\"", rows.len(), self.search.trim())).size(12.0).color(p.muted));
             ui.add_space(4.0);
         }
+        if self.inside_growth && since.is_some() {
+            let key = |x: &(&scan::Item, classify::Info, Option<change::Change>)| (x.2.map_or(0, |c| c.delta), x.0.bytes);
+            rows.sort_by(|a, b| change::by_growth(key(a), key(b)));
+        }
         let limit = if self.show_all_items { rows.len() } else { INSIDE_ROWS };
-        for (it, info) in rows.iter().take(limit) {
-            let name = Path::new(&it.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        for (it, info, chg) in rows.iter().take(limit) {
+            let name = reclaim::item_name(it);
             let open = self.open_item.as_deref() == Some(it.path.as_str());
             let color = if info.leftover { LEFTOVER } else { theme::badge_colors(info.safety, p).0 };
             let status = if info.leftover { "Leftover" } else { info.safety.label() };
@@ -1363,10 +1397,25 @@ impl App {
             let size = ui.painter().layout_no_wrap(fmt_bytes(it.bytes), egui::FontId::monospace(11.5), p.text);
             let size_w = size.size().x;
             ui.painter().galley(rect.right_center() - Vec2::new(8.0 + size_w, size.size().y / 2.0), size, p.text);
-            let g = one_line(ui, &name, 12.5, p.text, rect.width() - 22.0 - size_w - 16.0);
+            let mut right_w = size_w;
+            let mut changed = String::new();
+            if let (Some(c), Some(since)) = (chg, &since) {
+                let (s, col) = fmt_delta(c.delta, p);
+                if s != "~0" {
+                    let g = ui.painter().layout_no_wrap(s.clone(), egui::FontId::monospace(11.0), col);
+                    right_w += 8.0 + g.size().x;
+                    ui.painter().galley(rect.right_center() - Vec2::new(8.0 + right_w, g.size().y / 2.0), g, col);
+                    changed = match c.kind {
+                        change::Kind::Exact => format!("\n{s} {since}"),
+                        change::Kind::New => format!("\nNew {since}"),
+                        change::Kind::AtLeast => format!("\nAt least {s} {since}"),
+                    };
+                }
+            }
+            let g = one_line(ui, &name, 12.5, p.text, rect.width() - 22.0 - right_w - 16.0);
             ui.painter().galley(rect.left_center() + Vec2::new(20.0, -g.size().y / 2.0), g, p.text);
             let app = if info.app.is_empty() { String::new() } else { format!(" · {}", info.app) };
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{name}\n{status}{app}\n{}\n\nClick for details", info.note));
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{name}\n{status}{app}{changed}\n{}\n\nClick for details", info.note));
             if resp.clicked() {
                 self.open_item = if open { None } else { Some(it.path.clone()) };
             }

@@ -1,5 +1,6 @@
 mod ai;
 mod app;
+mod change;
 mod classify;
 mod logo;
 mod reclaim;
