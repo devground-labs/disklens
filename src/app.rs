@@ -3,6 +3,7 @@ mod history;
 
 use crate::ai;
 use crate::scan::{self, ChildEntry, Progress, Snapshot};
+use crate::reclaim::{self, reclaimable};
 use crate::search::{self, Hit};
 use crate::store;
 use crate::classify;
@@ -20,6 +21,9 @@ use std::time::{Duration, Instant};
 /// Folders whose app is no longer installed.
 const LEFTOVER: Color32 = Color32::from_rgb(175, 130, 255);
 const AUTO_SCAN_AFTER_SECS: u64 = 6 * 3600;
+/// Rows in the inspector's lists before the rest is summed up or hidden.
+const WIN_ROWS: usize = 12;
+const INSIDE_ROWS: usize = 15;
 /// Reading the disk runs `df`, so the last reading is kept this long.
 const DISK_MAX_AGE: Duration = Duration::from_secs(2);
 
@@ -93,6 +97,8 @@ pub struct App {
     tab: Tab,
     /// Folder expanded in the inspector's "Inside" list.
     open_item: Option<String>,
+    /// Scroll the open folder into view on the next frame.
+    item_scroll: bool,
     fda_hidden: bool,
     explore_path: PathBuf,
     explore: Arc<Mutex<ExploreState>>,
@@ -406,24 +412,20 @@ struct Row {
     hit: Hit,
 }
 
-/// Bytes that can be cleared without losing anything: the whole location when it's Safe,
-/// or for broken-down locations the folders classified Safe or Leftover.
-fn reclaimable(t: &Target, r: &scan::TargetResult) -> u64 {
-    if t.breakdown && !r.items.is_empty() {
-        r.items
-            .iter()
-            .filter(|it| {
-                let name = Path::new(&it.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let info = classify::classify(t.id, &name);
-                info.leftover || info.safety == Safety::Safe
-            })
-            .map(|it| it.bytes)
-            .sum()
-    } else if t.safety == Safety::Safe {
-        r.bytes
-    } else {
-        0
-    }
+/// How to show `path` in the Inside list of `t`: (clear the search first, show more than the first rows).
+fn reveal_item(t: &Target, r: &scan::TargetResult, path: &str, search: &str) -> (bool, bool) {
+    let q = search::norm(search);
+    let filtered = matches!(search::hit(t, r, &q), Some(Hit::Inside(_)));
+    let clear = filtered && !search::item_matches(t.id, path, &q);
+    let listed = r.items.iter().filter(|it| it.bytes > 0 && (clear || !filtered || search::item_matches(t.id, &it.path, &q)));
+    (clear, listed.take(INSIDE_ROWS).all(|it| it.path != path))
+}
+
+/// One line of text, cut to `width`.
+fn one_line(ui: &egui::Ui, text: &str, size: f32, color: Color32, width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(text.to_string(), egui::TextFormat { font_id: egui::FontId::proportional(size), color, ..Default::default() });
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    ui.painter().layout_job(job)
 }
 
 /// Selection and tab after a click on the row of `id`. A second click deselects, except that
@@ -507,6 +509,7 @@ impl App {
                 _ => Tab::About,
             },
             open_item: None,
+            item_scroll: false,
             fda_hidden: false,
             explore_path: dirs::home_dir().unwrap_or_else(|| "/".into()),
             explore: Arc::new(Mutex::new(ExploreState::Idle)),
@@ -1103,6 +1106,11 @@ impl App {
 
     fn inspector(&mut self, ui: &mut egui::Ui, p: &Pal, latest: &Snapshot) {
         let Some(t) = self.selected.and_then(targets::find) else {
+            let wins = reclaim::wins(latest, self.group);
+            if !wins.is_empty() {
+                self.wins_list(ui, p, latest, &wins);
+                return;
+            }
             ui.add_space(60.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("No selection").size(15.0).strong());
@@ -1121,7 +1129,11 @@ impl App {
         let mut explore_to: Option<PathBuf> = None;
 
         // Fixed header: what it is, how big, can I clear it.
-        ui.add_space(14.0);
+        ui.add_space(10.0);
+        if ui.small_button("‹ Back").clicked() {
+            self.selected = None;
+        }
+        ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(t.name).size(17.0).strong()).truncate());
         ui.add_space(2.0);
         safety_pill(ui, t.safety, p);
@@ -1237,6 +1249,72 @@ impl App {
         }
     }
 
+    /// The largest things behind the "safe to reclaim" figure; click one for its advice.
+    fn wins_list(&mut self, ui: &mut egui::Ui, p: &Pal, latest: &Snapshot, wins: &[reclaim::Win]) {
+        ui.add_space(14.0);
+        ui.label(RichText::new("Biggest to reclaim").size(17.0).strong());
+        ui.label(RichText::new(fmt_bytes(wins.iter().map(|w| w.bytes).sum())).size(28.0).strong().color(p.good));
+        ui.label(RichText::new("Likely safe to clear. Click one to see how.").size(12.0).color(p.muted));
+        ui.add_space(8.0);
+        let mut clicked = None;
+        egui::ScrollArea::vertical().id_salt("wins").auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for w in wins.iter().take(WIN_ROWS) {
+                let (name, color, sub, tip) = match w.item {
+                    Some(it) => {
+                        let name = reclaim::item_name(it);
+                        let info = classify::classify(w.t.id, &name);
+                        let status = if w.leftover { "Leftover, check first" } else { info.safety.label() };
+                        let color = if w.leftover { LEFTOVER } else { theme::badge_colors(info.safety, p).0 };
+                        let sub = if w.leftover { format!("{} · {status}", w.t.name) } else { w.t.name.to_string() };
+                        let tip = format!("{name}\n{status}\n{}", info.note);
+                        (name, color, sub, tip)
+                    }
+                    None => (w.t.name.to_string(), theme::badge_colors(w.t.safety, p).0, w.t.safety.label().to_string(), targets::blurb(w.t.id).to_string()),
+                };
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 6.0, p.hover);
+                }
+                let (y1, y2) = (rect.top() + 13.0, rect.top() + 29.0);
+                ui.painter().circle_filled(Pos2::new(rect.left() + 9.0, y1), 4.0, color);
+                let size = ui.painter().text(Pos2::new(rect.right() - 8.0, y1), egui::Align2::RIGHT_CENTER, fmt_bytes(w.bytes), egui::FontId::monospace(11.5), p.text);
+                let x = rect.left() + 20.0;
+                let g = one_line(ui, &name, 12.5, p.text, size.left() - 8.0 - x);
+                ui.painter().galley(Pos2::new(x, y1 - g.size().y / 2.0), g, p.text);
+                let g = one_line(ui, &sub, 11.0, p.muted, rect.right() - 8.0 - x);
+                ui.painter().galley(Pos2::new(x, y2 - g.size().y / 2.0), g, p.muted);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                    clicked = Some(w);
+                }
+            }
+            ui.add_space(6.0);
+            if let Some(rest) = wins.get(WIN_ROWS..).filter(|r| !r.is_empty()) {
+                ui.label(RichText::new(format!("+ {} smaller, {} in total", rest.len(), fmt_bytes(rest.iter().map(|w| w.bytes).sum()))).size(12.0).color(p.muted));
+                ui.add_space(6.0);
+            }
+            ui.label(RichText::new("Or pick a location to see what it is.").size(12.0).color(p.muted));
+            ui.add_space(14.0);
+        });
+        let Some(w) = clicked else { return };
+        self.selected = Some(w.t.id);
+        self.show_all_items = false;
+        self.open_item = None;
+        match (w.item, latest.targets.iter().find(|r| r.id == w.t.id)) {
+            (Some(it), Some(r)) => {
+                let (clear, show_all) = reveal_item(w.t, r, &it.path, &self.search);
+                if clear {
+                    self.search.clear();
+                }
+                self.tab = Tab::Inside;
+                self.show_all_items = show_all;
+                self.open_item = Some(it.path.clone());
+                self.item_scroll = true;
+            }
+            _ => self.tab = Tab::Clear,
+        }
+    }
+
     // ---------- explorer ----------
 
     /// "What's inside": each subfolder as a compact row; click one for its owner, advice and command.
@@ -1268,13 +1346,16 @@ impl App {
             ui.label(RichText::new(format!("Showing {} of {all} matching \"{}\"", rows.len(), self.search.trim())).size(12.0).color(p.muted));
             ui.add_space(4.0);
         }
-        let limit = if self.show_all_items { rows.len() } else { 15 };
+        let limit = if self.show_all_items { rows.len() } else { INSIDE_ROWS };
         for (it, info) in rows.iter().take(limit) {
             let name = Path::new(&it.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let open = self.open_item.as_deref() == Some(it.path.as_str());
             let color = if info.leftover { LEFTOVER } else { theme::badge_colors(info.safety, p).0 };
             let status = if info.leftover { "Leftover" } else { info.safety.label() };
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+            if open && self.item_scroll {
+                resp.scroll_to_me(Some(Align::TOP));
+            }
             if open || resp.hovered() {
                 ui.painter().rect_filled(rect, 6.0, p.hover);
             }
@@ -1282,9 +1363,7 @@ impl App {
             let size = ui.painter().layout_no_wrap(fmt_bytes(it.bytes), egui::FontId::monospace(11.5), p.text);
             let size_w = size.size().x;
             ui.painter().galley(rect.right_center() - Vec2::new(8.0 + size_w, size.size().y / 2.0), size, p.text);
-            let mut job = egui::text::LayoutJob::single_section(name.clone(), egui::TextFormat { font_id: egui::FontId::proportional(12.5), color: p.text, ..Default::default() });
-            job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 22.0 - size_w - 16.0);
-            let g = ui.painter().layout_job(job);
+            let g = one_line(ui, &name, 12.5, p.text, rect.width() - 22.0 - size_w - 16.0);
             ui.painter().galley(rect.left_center() + Vec2::new(20.0, -g.size().y / 2.0), g, p.text);
             let app = if info.app.is_empty() { String::new() } else { format!(" · {}", info.app) };
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{name}\n{status}{app}\n{}\n\nClick for details", info.note));
@@ -1323,7 +1402,8 @@ impl App {
                 ui.add_space(4.0);
             }
         }
-        if rows.len() > 15 {
+        self.item_scroll = false;
+        if rows.len() > INSIDE_ROWS {
             ui.add_space(4.0);
             let label = if self.show_all_items { "Show fewer".to_string() } else { format!("Show all {} folders", rows.len()) };
             if ui.small_button(label).clicked() {
@@ -1558,5 +1638,25 @@ mod tests {
         assert_eq!(click_row(None, Tab::Clear, ID, Hit::Title), (Some(ID), Tab::Clear));
         assert_eq!(click_row(Some("npm"), Tab::About, ID, Hit::Title), (Some(ID), Tab::About));
         assert_eq!(click_row(Some(ID), Tab::About, ID, Hit::Title), (None, Tab::About));
+    }
+
+    #[test]
+    fn revealing_an_item() {
+        let t = targets::find("user-caches").unwrap();
+        let path = |i: usize| format!("/Users/me/Library/Caches/com.example.{}{i}", if i % 2 == 0 { "even" } else { "odd" });
+        let items = (0..40).map(|i| scan::Item { path: path(i), bytes: 100 - i as u64 }).collect();
+        let r = scan::TargetResult { id: t.id.into(), bytes: 1, items, ..Default::default() };
+        // (clear the search, show all)
+        assert_eq!(reveal_item(t, &r, &path(14), ""), (false, false));
+        assert_eq!(reveal_item(t, &r, &path(15), ""), (false, true));
+        // The search narrows the list, so later items move up.
+        assert_eq!(reveal_item(t, &r, &path(28), "EVEN"), (false, false));
+        assert_eq!(reveal_item(t, &r, &path(30), "even"), (false, true));
+        // Filtered out: cleared, and the place in the full list counts.
+        assert_eq!(reveal_item(t, &r, &path(13), "even"), (true, false));
+        assert_eq!(reveal_item(t, &r, &path(17), "even"), (true, true));
+        // A search that doesn't filter this list is left alone.
+        assert_eq!(reveal_item(t, &r, &path(13), "user caches"), (false, false));
+        assert_eq!(reveal_item(t, &r, &path(17), "npm"), (false, true));
     }
 }

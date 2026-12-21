@@ -2,6 +2,7 @@ mod ai;
 mod app;
 mod classify;
 mod logo;
+mod reclaim;
 mod scan;
 mod search;
 mod store;
