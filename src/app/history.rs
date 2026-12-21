@@ -283,7 +283,7 @@ impl App {
             self.disk_log_at = now;
         }
         let cutoff = self.range.secs().map_or(0, |s| now.saturating_sub(s));
-        let live = scan::disk_info();
+        let live = &self.live;
         let mut pts: Vec<Point> = self
             .history
             .iter()

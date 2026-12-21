@@ -15,10 +15,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Folders whose app is no longer installed.
 const LEFTOVER: Color32 = Color32::from_rgb(175, 130, 255);
 const AUTO_SCAN_AFTER_SECS: u64 = 6 * 3600;
+/// Reading the disk runs `df`, so the last reading is kept this long.
+const DISK_MAX_AGE: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
@@ -81,6 +84,9 @@ pub struct App {
     range: history::Range,
     disk_log: Vec<store::DiskSample>,
     disk_log_at: u64,
+    /// Last disk reading (empty if it failed) and when it was taken.
+    live: scan::Disk,
+    live_at: Option<Instant>,
     search: String,
     sort: (Col, bool), // (column, descending)
     selected: Option<&'static str>,
@@ -490,6 +496,8 @@ impl App {
             range: history::Range::All,
             disk_log: vec![],
             disk_log_at: 0,
+            live: scan::Disk::default(),
+            live_at: None,
             search: args.search.clone().unwrap_or_default(),
             sort: (Col::Size, true),
             selected: args.select.as_deref().and_then(|id| targets::find(id)).map(|t| t.id),
@@ -597,6 +605,7 @@ impl App {
             self.history.push(snap);
             store::save(&self.history);
             self.scanning = None;
+            self.live_at = None;
         }
     }
 
@@ -1472,12 +1481,15 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         if self.scanning.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            ctx.request_repaint_after(Duration::from_millis(150));
         }
         let p = theme::pal(ctx.global_style().visuals.dark_mode);
         let latest = self.history.last().cloned();
-        let live = scan::disk_info();
-        let disk = if live.total > 0 { live } else { latest.as_ref().map(|l| l.disk.clone()).unwrap_or_default() };
+        if self.live_at.is_none_or(|t| t.elapsed() >= DISK_MAX_AGE) {
+            self.live = scan::disk_info();
+            self.live_at = Some(Instant::now());
+        }
+        let disk = if self.live.total > 0 { self.live.clone() } else { latest.as_ref().map(|l| l.disk.clone()).unwrap_or_default() };
 
         egui::Panel::left("nav").exact_size(206.0).resizable(false).frame(egui::Frame::new().fill(p.sidebar).inner_margin(egui::Margin::symmetric(10, 0)).stroke(Stroke::new(1.0, p.border))).show(ui, |ui| {
             self.sidebar(ui, &p, &disk, latest.as_ref());
