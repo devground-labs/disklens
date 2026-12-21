@@ -58,7 +58,7 @@ pub struct Args {
 }
 
 /// Inspector sections.
-#[derive(PartialEq, Clone, Copy)]
+#[derive(PartialEq, Clone, Copy, Debug)]
 enum Tab {
     About,
     Inside,
@@ -418,6 +418,16 @@ fn reclaimable(t: &Target, r: &scan::TargetResult) -> u64 {
     } else {
         0
     }
+}
+
+/// Selection and tab after a click on the row of `id`. A second click deselects, except that
+/// a match inside opens the Inside tab first.
+fn click_row(selected: Option<&'static str>, tab: Tab, id: &'static str, hit: Hit) -> (Option<&'static str>, Tab) {
+    let inside = matches!(hit, Hit::Inside(_));
+    if selected == Some(id) && (!inside || tab == Tab::Inside) {
+        return (None, tab);
+    }
+    (Some(id), if inside { Tab::Inside } else { tab })
 }
 
 fn leftover_count(t: &Target, r: &scan::TargetResult) -> usize {
@@ -989,6 +999,8 @@ impl App {
         }
         frame(p.card, p.border).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // A click on the text has to reach the row.
+            ui.style_mut().interaction.selectable_labels = false;
             let l = layout(ui.available_width() - 2.0);
             ui.spacing_mut().item_spacing.x = 0.0;
             columns(TableBuilder::new(ui).id_salt(("tracked", si)).sense(Sense::click()), &l).body(|mut body| {
@@ -1002,13 +1014,12 @@ impl App {
                                         // Badge first, so a long name truncates instead of pushing it out.
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             ui.add_space(10.0);
-                                            // Not selectable: a click on the text has to reach the row.
                                             let badge = RichText::new(if n == 1 { "1 match".to_string() } else { format!("{n} matches") }).size(11.0).color(p.accent);
-                                            ui.add(egui::Label::new(badge).selectable(false))
+                                            ui.label(badge)
                                                 .on_hover_text("Folders or files inside that match your search.");
                                             ui.add_space(8.0);
                                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                                ui.add(egui::Label::new(RichText::new(r.t.name).size(13.5)).truncate().selectable(false));
+                                                ui.add(egui::Label::new(RichText::new(r.t.name).size(13.5)).truncate());
                                             });
                                         });
                                         return;
@@ -1070,10 +1081,7 @@ impl App {
         }
         self.sort = new_sort;
         if let Some((id, hit)) = clicked {
-            self.selected = if self.selected == Some(id) { None } else { Some(id) };
-            if self.selected.is_some() && matches!(hit, Hit::Inside(_)) {
-                self.tab = Tab::Inside;
-            }
+            (self.selected, self.tab) = click_row(self.selected, self.tab, id, hit);
             self.show_all_items = false;
             self.open_item = None;
         }
@@ -1368,6 +1376,8 @@ impl App {
                 ui.add_space(4.0);
                 egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(12.0).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    // A click on the text has to reach the row.
+                    ui.style_mut().interaction.selectable_labels = false;
                     ui.spacing_mut().item_spacing.x = 0.0;
                     TableBuilder::new(ui)
                         .id_salt("explorer")
@@ -1516,5 +1526,25 @@ impl eframe::App for App {
                 (Page::Ai, _) => self.ai_page(ui, &p, &disk),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_clicks() {
+        const ID: &str = "user-caches";
+        let inside = Hit::Inside(2);
+        // A match inside opens the Inside tab, also when the row is already selected; the next click deselects.
+        assert_eq!(click_row(None, Tab::About, ID, inside), (Some(ID), Tab::Inside));
+        assert_eq!(click_row(Some(ID), Tab::About, ID, inside), (Some(ID), Tab::Inside));
+        assert_eq!(click_row(Some(ID), Tab::Clear, ID, inside), (Some(ID), Tab::Inside));
+        assert_eq!(click_row(Some(ID), Tab::Inside, ID, inside), (None, Tab::Inside));
+        // Any other row keeps the tab.
+        assert_eq!(click_row(None, Tab::Clear, ID, Hit::Title), (Some(ID), Tab::Clear));
+        assert_eq!(click_row(Some("npm"), Tab::About, ID, Hit::Title), (Some(ID), Tab::About));
+        assert_eq!(click_row(Some(ID), Tab::About, ID, Hit::Title), (None, Tab::About));
     }
 }

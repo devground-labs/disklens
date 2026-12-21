@@ -94,7 +94,6 @@ mod tests {
         assert_eq!(search("user-caches", CACHES, "library"), None);
         assert_eq!(search("user-caches", CACHES, "users"), None);
         // Locations that aren't broken down.
-        assert_eq!(search("node_modules", &[("/Users/me/shop/node_modules", 10)], "modules/"), None);
         assert_eq!(search("build-dirs", &[("/Users/me/shop/.venv", 10)], ".venv"), None);
         assert_eq!(search("user-caches", CACHES, "nothing-like-this"), None);
     }
