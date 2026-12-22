@@ -14,6 +14,7 @@ What's new in each version of DiskLens.
 - Folders that DiskLens couldn't read before you gave it Full Disk Access no longer show as fake growth.
 - The "Space freed" list on History shows your 8 latest cleanups instead of a very long list.
 - DiskLens checks free space less often, so it does less work while open.
+- If your scan history file can't be read, DiskLens no longer replaces it. It keeps the old file next to the new one and tells you.
 - The 7-day numbers and "Change since last scan" no longer count folders DiskLens couldn't read before as growth.
 
 ## 0.2.0 (October 28, 2026)

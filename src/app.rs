@@ -105,6 +105,8 @@ pub struct App {
     /// Sort the "Inside" list by growth instead of size.
     inside_growth: bool,
     fda_hidden: bool,
+    /// Set at launch when history.json couldn't be used; None once hidden.
+    history_problem: Option<store::HistoryProblem>,
     explore_path: PathBuf,
     explore: Arc<Mutex<ExploreState>>,
     explore_started: bool,
@@ -487,7 +489,7 @@ impl App {
         if let Some(t) = args.theme {
             cc.egui_ctx.options_mut(|o| o.theme_preference = t);
         }
-        let history = store::load();
+        let (history, history_problem) = store::open();
         let mut app = App {
             history,
             scanning: None,
@@ -518,6 +520,7 @@ impl App {
             item_scroll: false,
             inside_growth: false,
             fda_hidden: false,
+            history_problem,
             explore_path: dirs::home_dir().unwrap_or_else(|| "/".into()),
             explore: Arc::new(Mutex::new(ExploreState::Idle)),
             explore_started: false,
@@ -730,6 +733,54 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Says once per launch that history.json couldn't be used, like the Full Disk Access note.
+    fn history_banner(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let Some(problem) = &self.history_problem else { return };
+        let mut hide = false;
+        ui.add_space(8.0);
+        egui::Frame::new().fill(p.warn.gamma_multiply(0.12)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let (text, tip, path) = match problem {
+                store::HistoryProblem::MovedAside(path) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    (format!("Your scan history couldn't be read, so DiskLens started a new one. The old file was kept as {name}."), "It's in ~/Library/Application Support/DiskLens. Nothing was deleted.", Some(path))
+                }
+                store::HistoryProblem::NotSaving => (
+                    "DiskLens couldn't open your scan history, so new scans won't be saved until you restart it. The file was left as it is.".to_string(),
+                    "~/Library/Application Support/DiskLens/history.json. Check that the file is yours and readable.",
+                    None,
+                ),
+            };
+            ui.horizontal(|ui| {
+                // Leave room for the buttons so the text wraps before them.
+                let buttons = if path.is_some() { 140.0 } else { 30.0 };
+                let w = (ui.available_width() - buttons).max(120.0);
+                ui.allocate_ui_with_layout(Vec2::new(w, 0.0), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.warn)).wrap());
+                    help(ui, p, tip);
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    let c = if resp.hovered() { p.text } else { p.warn };
+                    let k = r.shrink(5.0);
+                    ui.painter().line_segment([k.left_top(), k.right_bottom()], Stroke::new(1.4, c));
+                    ui.painter().line_segment([k.right_top(), k.left_bottom()], Stroke::new(1.4, c));
+                    if resp.on_hover_text("Hide until next launch").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        hide = true;
+                    }
+                    if let Some(path) = path {
+                        if ui.small_button("Show in Finder").clicked() {
+                            reveal(path);
+                        }
+                    }
+                });
+            });
+        });
+        if hide {
+            self.history_problem = None;
+        }
     }
 
     // ---------- overview ----------
@@ -1645,6 +1696,7 @@ impl eframe::App for App {
                 (Page::Overview, None) => "Overview",
             };
             self.toolbar(ui, &p, title);
+            self.history_banner(ui, &p);
             ui.add_space(8.0);
             match (self.page, &latest) {
                 (Page::Overview, Some(l)) => {
