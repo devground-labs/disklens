@@ -1,4 +1,4 @@
-//! How much each folder inside a location changed since an earlier scan.
+//! How much a location, and each folder inside it, changed since an earlier scan.
 
 use crate::scan::{Snapshot, TargetResult};
 use std::cmp::Ordering;
@@ -29,8 +29,13 @@ pub struct Change {
 /// Scans from before items were saved have a size but no items; they would make every folder look new.
 /// When the latest scan could read the whole location, a base that could not is used only if there is no other.
 pub fn baseline<'a>(history: &'a [Snapshot], id: &str) -> Option<(u64, &'a TargetResult)> {
+    pick(history, id, |r| !r.items.is_empty() || r.bytes == 0)
+}
+
+/// The base choice of `baseline`, among scans where the location passes `usable`.
+fn pick<'a>(history: &'a [Snapshot], id: &str, usable: impl Fn(&TargetResult) -> bool) -> Option<(u64, &'a TargetResult)> {
     let (latest, earlier) = history[history.len().saturating_sub(LOOK_BACK)..].split_last()?;
-    let usable = earlier.iter().filter_map(|s| s.targets.iter().find(|r| r.id == id && (!r.items.is_empty() || r.bytes == 0)).map(|r| (s.ts, r)));
+    let usable = earlier.iter().filter_map(|s| s.targets.iter().find(|r| r.id == id && usable(r)).map(|r| (s.ts, r)));
     let readable = latest.targets.iter().find(|r| r.id == id).is_some_and(|r| !r.denied);
     let choose = |only_readable: bool| {
         let mut scans = usable.clone().filter(move |(_, r)| !only_readable || !r.denied);
@@ -55,6 +60,34 @@ pub fn changes(base: &TargetResult, cur: &TargetResult, limit: usize) -> Vec<Opt
             None => Some(Change { delta: it.bytes.saturating_sub(floor) as i64, kind: if floor == 0 { Kind::New } else { Kind::AtLeast } }),
         })
         .collect()
+}
+
+/// Size change of a location from `base` to `cur`. None when it can't be told apart from data
+/// that only became readable: a base that could not read everything left out what it couldn't read.
+pub fn size_change(base: &TargetResult, cur: &TargetResult) -> Option<i64> {
+    let diff = cur.bytes as i64 - base.bytes as i64;
+    if !base.denied {
+        return Some(diff);
+    }
+    if base.items.is_empty() {
+        // Without items, only a latest scan that misses the same part compares.
+        return cur.denied.then_some(diff);
+    }
+    // Folders that get no change were not readable in the base: leave all of them out.
+    let unread: u64 = changes(base, cur, usize::MAX).iter().zip(&cur.items).filter(|(c, _)| c.is_none()).map(|(_, it)| it.bytes).sum();
+    Some(diff - unread as i64)
+}
+
+/// (change since the previous scan, (time of the 7-day base, change since it)).
+/// The 7-day base is chosen like `baseline`'s, but scans without items count too.
+pub fn deltas(history: &[Snapshot], id: &str) -> (Option<i64>, Option<(u64, i64)>) {
+    let window = &history[history.len().saturating_sub(LOOK_BACK)..];
+    let Some((latest, earlier)) = window.split_last() else { return (None, None) };
+    let Some(cur) = latest.targets.iter().find(|r| r.id == id) else { return (None, None) };
+    let prev = earlier.iter().rev().find_map(|s| s.targets.iter().find(|r| r.id == id));
+    let d1 = prev.and_then(|b| size_change(b, cur));
+    let d7 = pick(window, id, |_| true).and_then(|(ts, b)| size_change(b, cur).map(|d| (ts, d)));
+    (d1, d7)
 }
 
 /// Sort order for (change, size): largest increase first, decreases last, ties by size.
@@ -175,6 +208,72 @@ mod tests {
         assert_eq!(base_age(&[locked(20 * DAY), locked(8 * DAY), full(0)]), Some(8 * DAY));
         // Latest unreadable too: the usual choice.
         assert_eq!(base_age(&[full(20 * DAY), locked(8 * DAY), locked(0)]), Some(8 * DAY));
+    }
+
+    const GB: u64 = 1_000_000_000;
+
+    /// The case from the last review: unreadable 1 GB + locked folder saved as 0, then readable.
+    fn locked_then_open() -> (TargetResult, TargetResult) {
+        let base = denied(loc(GB, &[("readable", GB), ("locked", 0)]));
+        let cur = loc(10 * GB, &[("readable", 2 * GB), ("locked", 5 * GB), ("unseen", 3 * GB)]);
+        (base, cur)
+    }
+
+    #[test]
+    fn size_change_readable_base() {
+        assert_eq!(size_change(&loc(5 * GB, &[]), &loc(7 * GB, &[])), Some(2 * GB as i64));
+        assert_eq!(size_change(&loc(7 * GB, &[("a", 7 * GB)]), &denied(loc(5 * GB, &[]))), Some(-2 * GB as i64));
+    }
+
+    #[test]
+    fn size_change_leaves_out_what_the_base_could_not_read() {
+        let (base, cur) = locked_then_open();
+        assert_eq!(size_change(&base, &cur), Some(GB as i64));
+        // Same total as the Inside tab's figures.
+        let inside: i64 = changes(&base, &cur, 80).iter().flatten().map(|c| c.delta).sum();
+        assert_eq!(size_change(&base, &cur), Some(inside));
+        // Without items: unknown if the latest could read more, a plain difference if it could not either.
+        assert_eq!(size_change(&denied(loc(GB, &[])), &cur), None);
+        assert_eq!(size_change(&denied(loc(GB, &[])), &denied(loc(3 * GB, &[]))), Some(2 * GB as i64));
+    }
+
+    fn sized(age: u64, bytes: u64) -> Snapshot {
+        scan(age, loc(bytes, &[]))
+    }
+
+    #[test]
+    fn deltas_with_readable_scans() {
+        assert_eq!(deltas(&[], "user-caches"), (None, None));
+        assert_eq!(deltas(&[sized(0, 5)], "user-caches"), (None, None));
+        assert_eq!(deltas(&[sized(DAY, 5), sized(0, 9)], "npm"), (None, None));
+        // Previous scan for the first, the newest scan a week old for the second; scans without items count.
+        let h = [sized(30 * DAY, 1), sized(8 * DAY, 2), sized(3 * DAY, 4), sized(DAY, 7), sized(0, 10)];
+        assert_eq!(deltas(&h, "user-caches"), (Some(3), Some((NOW - 8 * DAY, 8))));
+        // Nothing a week old: the oldest.
+        assert_eq!(deltas(&h[2..], "user-caches"), (Some(3), Some((NOW - 3 * DAY, 6))));
+        // A scan without the location is skipped.
+        let other = Snapshot { ts: NOW - DAY / 2, ..Default::default() };
+        assert_eq!(deltas(&[sized(2 * DAY, 4), sized(DAY, 7), other, sized(0, 10)], "user-caches"), (Some(3), Some((NOW - 2 * DAY, 6))));
+    }
+
+    #[test]
+    fn deltas_leave_out_newly_readable_data() {
+        let (base, cur) = locked_then_open();
+        let h = [scan(8 * DAY, base.clone()), scan(0, cur.clone())];
+        assert_eq!(deltas(&h, "user-caches"), (Some(GB as i64), Some((NOW - 8 * DAY, GB as i64))));
+        // Old scans without items: no figure.
+        let h = [scan(8 * DAY, denied(loc(GB, &[]))), scan(0, cur)];
+        assert_eq!(deltas(&h, "user-caches"), (None, None));
+    }
+
+    #[test]
+    fn deltas_prefer_a_readable_week_base() {
+        let base7 = |h: &[Snapshot]| deltas(h, "user-caches").1.map(|(ts, _)| NOW - ts);
+        let locked = |age| scan(age, denied(loc(5, &[("a", 5)])));
+        assert_eq!(base7(&[locked(20 * DAY), locked(8 * DAY), full(2 * DAY), full(0)]), Some(2 * DAY));
+        assert_eq!(base7(&[locked(20 * DAY), full(10 * DAY), locked(8 * DAY), full(0)]), Some(10 * DAY));
+        assert_eq!(base7(&[locked(20 * DAY), locked(8 * DAY), full(0)]), Some(8 * DAY));
+        assert_eq!(base7(&[full(20 * DAY), locked(8 * DAY), locked(0)]), Some(8 * DAY));
     }
 
     #[test]

@@ -572,15 +572,8 @@ impl App {
 
     /// (change vs previous scan, change vs ~7 days ago)
     fn deltas(&self, id: &str) -> (Option<i64>, Option<i64>) {
-        let pts = self.series_ts(id);
-        if pts.len() < 2 {
-            return (None, None);
-        }
-        let last = pts[pts.len() - 1];
-        let prev = pts[pts.len() - 2];
-        let cutoff = last.0.saturating_sub(7 * 86400);
-        let base = pts.iter().rev().find(|x| x.0 <= cutoff).copied().unwrap_or(pts[0]);
-        (Some(last.1 as i64 - prev.1 as i64), Some(last.1 as i64 - base.1 as i64))
+        let (d1, d7) = change::deltas(&self.history, id);
+        (d1, d7.map(|x| x.1))
     }
 
     fn rows(&self, latest: &Snapshot) -> Vec<Row> {
