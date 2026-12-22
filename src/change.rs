@@ -104,7 +104,9 @@ pub struct Grower {
 }
 
 /// Locations in the latest scan whose 7-day growth is `min` or more, largest first.
-/// Nested locations (counted inside another) and ones macOS manages are left out.
+/// Nested locations (counted inside another) and ones macOS manages are left out, and so are
+/// ones whose base couldn't read everything while the latest scan could: a partly read folder
+/// would count what just became readable as growth.
 pub fn fast_growers(history: &[Snapshot], min: u64) -> Vec<Grower> {
     let Some(latest) = history.last() else { return vec![] };
     let mut v: Vec<Grower> = latest
@@ -112,7 +114,12 @@ pub fn fast_growers(history: &[Snapshot], min: u64) -> Vec<Grower> {
         .iter()
         .filter_map(|r| {
             let t = targets::find(&r.id).filter(|t| !t.nested && t.safety != Safety::System)?;
-            let (ts, d) = deltas(history, t.id).1?;
+            // Same base as the 7-day figure (`deltas`).
+            let (ts, base) = pick(history, t.id, |_| true)?;
+            if base.denied && !r.denied {
+                return None;
+            }
+            let d = size_change(base, r)?;
             (d > 0 && d as u64 >= min).then(|| Grower { id: t.id, name: t.name, grew: d as u64, now: r.bytes, base_age: latest.ts.saturating_sub(ts) })
         })
         .collect();
@@ -330,10 +337,27 @@ mod tests {
         base.id = "downloads".into();
         cur.id = "downloads".into();
         let h = [Snapshot { ts: NOW - 8 * DAY, targets: vec![base], ..Default::default() }, Snapshot { ts: NOW, targets: vec![cur.clone()], ..Default::default() }];
-        assert!(fast_growers(&h, 2 * GB).is_empty());
-        assert_eq!(fast_growers(&h, GB).len(), 1);
+        // The latest scan reads what the base couldn't: no alert, even for the real 1 GB.
+        assert!(fast_growers(&h, 1).is_empty());
         let h = [Snapshot { ts: NOW - 8 * DAY, targets: vec![denied(at("downloads", GB))], ..Default::default() }, Snapshot { ts: NOW, targets: vec![cur], ..Default::default() }];
         assert!(fast_growers(&h, 1).is_empty());
+    }
+
+    fn downloads(r: TargetResult) -> TargetResult {
+        TargetResult { id: "downloads".into(), ..r }
+    }
+
+    #[test]
+    fn no_alert_after_full_disk_access() {
+        // A partly read folder was saved with what could be read (1 GB), and is fully read now.
+        let base = downloads(denied(loc(2 * GB, &[("Containers", GB), ("a", GB)])));
+        let cur = downloads(loc(10 * GB, &[("Containers", 9 * GB), ("a", GB)]));
+        let h = [Snapshot { ts: NOW - 8 * DAY, targets: vec![base.clone()], ..Default::default() }, Snapshot { ts: NOW, targets: vec![cur], ..Default::default() }];
+        assert!(fast_growers(&h, GB).is_empty());
+        // Both scans missing the same part still compare.
+        let cur = downloads(denied(loc(9 * GB, &[("Containers", GB), ("a", 8 * GB)])));
+        let h = [Snapshot { ts: NOW - 8 * DAY, targets: vec![base], ..Default::default() }, Snapshot { ts: NOW, targets: vec![cur], ..Default::default() }];
+        assert_eq!(fast_growers(&h, 5 * GB).iter().map(|g| g.grew).collect::<Vec<_>>(), [7 * GB]);
     }
 
     #[test]
