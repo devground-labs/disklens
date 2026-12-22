@@ -2,6 +2,7 @@
 
 use crate::scan::{self, Snapshot};
 use serde::de::DeserializeOwned;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -124,15 +125,19 @@ pub fn save(history: &[Snapshot]) {
     write_list(&file(), &history[start..]);
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
+/// Missing fields (an older settings file) get their defaults.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
 pub struct Settings {
     /// Alert when free space drops below this many GB (0 = off).
     pub threshold_gb: u64,
+    /// Alert when a location grows by this many GB in about a week (0 = off).
+    pub growth_gb: u64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { threshold_gb: 20 }
+        Settings { threshold_gb: 20, growth_gb: 5 }
     }
 }
 
@@ -147,6 +152,29 @@ pub fn load_settings() -> Settings {
 pub fn save_settings(s: &Settings) {
     if let Ok(json) = serde_json::to_vec(s) {
         let _ = fs::write(settings_file(), json);
+    }
+}
+
+/// When a location was last named in a growth alert: the latest scan's time and its size then.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Alerted {
+    pub ts: u64,
+    pub bytes: u64,
+}
+
+fn alerts_file() -> PathBuf {
+    file().with_file_name("alerts.json")
+}
+
+/// Location id to its last growth alert. Only our own memory of sent alerts: a missing or
+/// broken file reads as empty and is replaced on the next save (at worst one repeat alert).
+pub fn load_alerts() -> HashMap<String, Alerted> {
+    fs::read(alerts_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_alerts(a: &HashMap<String, Alerted>) {
+    if let Ok(json) = serde_json::to_vec(a) {
+        let _ = fs::write(alerts_file(), json);
     }
 }
 
@@ -209,6 +237,17 @@ mod tests {
         let taken = ["history.broken-20261222.json", "history.broken-20261222-2.json"];
         assert_eq!(aside_name("history", TS, |n| taken.contains(&n)), "history.broken-20261222-3.json");
         assert_eq!(aside_name("disk_log", 951_782_400, |_| false), "disk_log.broken-20000229.json");
+    }
+
+    #[test]
+    fn settings_from_old_and_new_files() {
+        let read = |j: &str| serde_json::from_str::<Settings>(j).unwrap();
+        assert_eq!(read(r#"{"threshold_gb":20}"#), Settings { threshold_gb: 20, growth_gb: 5 });
+        assert_eq!(read(r#"{"threshold_gb":0}"#), Settings { threshold_gb: 0, growth_gb: 5 });
+        assert_eq!(read("{}"), Settings::default());
+        assert_eq!(read(r#"{"threshold_gb":10,"growth_gb":0}"#), Settings { threshold_gb: 10, growth_gb: 0 });
+        let s = Settings { threshold_gb: 30, growth_gb: 2 };
+        assert_eq!(read(&serde_json::to_string(&s).unwrap()), s);
     }
 
     /// A fresh folder under the system temp dir, removed when dropped.

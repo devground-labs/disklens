@@ -610,6 +610,10 @@ impl App {
         if let Some(snap) = self.scan_result.lock().unwrap().take() {
             self.history.push(snap);
             store::save(&self.history);
+            // Not in --screenshot mode, and only when the menu can turn it off.
+            if self.tray_on {
+                tray::check_growth(&self.history);
+            }
             self.scanning = None;
             self.live_at = None;
         }

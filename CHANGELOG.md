@@ -8,6 +8,7 @@ What's new in each version of DiskLens.
 - **Search finds apps.** Type an app name like "zoom" to see every place it keeps files, not just locations with that name.
 - **What to clear first.** With nothing selected, the side panel lists the biggest things you can clear, largest first. Click one to jump to it.
 - **What's growing.** Inside a location, each folder shows how much it grew or shrank since about a week ago. You can sort by growth.
+- **Growth alerts.** The menu-bar icon tells you when one place grows fast, for example "Xcode DerivedData grew 8 GB in the last 7 days". Pick the amount or turn it off in the menu.
 
 ### Fixed
 - Clicking a row's name now selects the row.

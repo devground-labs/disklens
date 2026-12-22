@@ -29,7 +29,7 @@ macOS lumps a lot of things into "System Data" and gives you no way to see what'
 - **Installer cleanup**: finds `.dmg` / `.pkg` / `.xip` files and tells you whether the app is already installed.
 - **AI Storage**: finds local models (Ollama, LM Studio, Hugging Face and more), coding-assistant and chat-app data, and ML caches. Shows each model or folder with its size, how safe it is to remove, and when it last changed, plus the command to remove it.
 - **History**: a chart of used space over time, with each cleanup marked and explained.
-- **Menu-bar monitor**: shows free space in the menu bar and sends a notification when it drops below a threshold you pick (5–50 GB).
+- **Menu-bar monitor**: shows free space in the menu bar and sends a notification when it drops below a threshold you pick (5–50 GB), or when one location grows fast (you pick the amount, or turn it off).
 - **Explorer**: browse any folder, sorted by size.
 - Light and dark mode, native fonts, fast parallel scanning (a full scan takes about 10–15 seconds).
 

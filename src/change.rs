@@ -1,6 +1,7 @@
 //! How much a location, and each folder inside it, changed since an earlier scan.
 
 use crate::scan::{Snapshot, TargetResult};
+use crate::targets::{self, Safety};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -88,6 +89,35 @@ pub fn deltas(history: &[Snapshot], id: &str) -> (Option<i64>, Option<(u64, i64)
     let d1 = prev.and_then(|b| size_change(b, cur));
     let d7 = pick(window, id, |_| true).and_then(|(ts, b)| size_change(b, cur).map(|d| (ts, d)));
     (d1, d7)
+}
+
+/// A location that grew by at least the alert amount in its 7-day window.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Grower {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub grew: u64,
+    /// Size in the latest scan.
+    pub now: u64,
+    /// Seconds between the base scan and the latest one.
+    pub base_age: u64,
+}
+
+/// Locations in the latest scan whose 7-day growth is `min` or more, largest first.
+/// Nested locations (counted inside another) and ones macOS manages are left out.
+pub fn fast_growers(history: &[Snapshot], min: u64) -> Vec<Grower> {
+    let Some(latest) = history.last() else { return vec![] };
+    let mut v: Vec<Grower> = latest
+        .targets
+        .iter()
+        .filter_map(|r| {
+            let t = targets::find(&r.id).filter(|t| !t.nested && t.safety != Safety::System)?;
+            let (ts, d) = deltas(history, t.id).1?;
+            (d > 0 && d as u64 >= min).then(|| Grower { id: t.id, name: t.name, grew: d as u64, now: r.bytes, base_age: latest.ts.saturating_sub(ts) })
+        })
+        .collect();
+    v.sort_by(|a, b| b.grew.cmp(&a.grew));
+    v
 }
 
 /// Sort order for (change, size): largest increase first, decreases last, ties by size.
@@ -274,6 +304,36 @@ mod tests {
         assert_eq!(base7(&[locked(20 * DAY), full(10 * DAY), locked(8 * DAY), full(0)]), Some(10 * DAY));
         assert_eq!(base7(&[locked(20 * DAY), locked(8 * DAY), full(0)]), Some(8 * DAY));
         assert_eq!(base7(&[full(20 * DAY), locked(8 * DAY), locked(0)]), Some(8 * DAY));
+    }
+
+    fn at(id: &str, bytes: u64) -> TargetResult {
+        TargetResult { id: id.into(), bytes, ..Default::default() }
+    }
+
+    #[test]
+    fn fast_growers_pick_and_order() {
+        let then = Snapshot { ts: NOW - 8 * DAY, targets: vec![at("xcode-derived", GB), at("npm", GB), at("brew-cache", 0), at("swap", 0), at("downloads", GB)], ..Default::default() };
+        let now = Snapshot { ts: NOW, targets: vec![at("xcode-derived", 9 * GB), at("npm", 6 * GB - 1), at("brew-cache", 9 * GB), at("swap", 9 * GB), at("downloads", 7 * GB)], ..Default::default() };
+        let h = [then, now];
+        let g = fast_growers(&h, 5 * GB);
+        assert_eq!(g.iter().map(|g| g.id).collect::<Vec<_>>(), ["xcode-derived", "downloads"]);
+        assert_eq!(g[0], Grower { id: "xcode-derived", name: "Xcode DerivedData", grew: 8 * GB, now: 9 * GB, base_age: 8 * DAY });
+        // Exactly the amount counts.
+        assert_eq!(fast_growers(&h, 6 * GB).len(), 2);
+        assert_eq!(fast_growers(&h, 6 * GB + 1).len(), 1);
+        assert!(fast_growers(&h[1..], GB).is_empty());
+    }
+
+    #[test]
+    fn fast_growers_skip_newly_readable_data() {
+        let (mut base, mut cur) = locked_then_open();
+        base.id = "downloads".into();
+        cur.id = "downloads".into();
+        let h = [Snapshot { ts: NOW - 8 * DAY, targets: vec![base], ..Default::default() }, Snapshot { ts: NOW, targets: vec![cur.clone()], ..Default::default() }];
+        assert!(fast_growers(&h, 2 * GB).is_empty());
+        assert_eq!(fast_growers(&h, GB).len(), 1);
+        let h = [Snapshot { ts: NOW - 8 * DAY, targets: vec![denied(at("downloads", GB))], ..Default::default() }, Snapshot { ts: NOW, targets: vec![cur], ..Default::default() }];
+        assert!(fast_growers(&h, 1).is_empty());
     }
 
     #[test]
