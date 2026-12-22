@@ -158,6 +158,14 @@ impl Tray {
         let thr = self.shared.threshold_gb.load(Ordering::Relaxed);
         let low = (thr > 0 && free < thr * 1_000_000_000) as u64;
         let growth = self.shared.growth_gb.load(Ordering::Relaxed);
+        // Always: macOS unchecks a checked item when it is clicked again, though the choice stays.
+        for (items, chosen) in [(&self.checks, thr), (&self.growth_checks, growth)] {
+            for (g, c) in items {
+                if let Some(on) = fix_mark(c.is_checked(), *g, chosen) {
+                    c.set_checked(on);
+                }
+            }
+        }
         let key = (free / 100_000_000, thr, low, growth);
         if key == self.shown {
             return;
@@ -166,13 +174,12 @@ impl Tray {
         let gb = format!("{:.0} GB", free as f64 / 1e9);
         self.icon.set_title(Some(if low == 1 { format!("⚠ {gb}") } else { gb }));
         self.status.set_text(format!("Free space: {}{}", fmt_bytes(free), if low == 1 { "  (low)" } else { "" }));
-        for (g, c) in &self.checks {
-            c.set_checked(*g == thr);
-        }
-        for (g, c) in &self.growth_checks {
-            c.set_checked(*g == growth);
-        }
     }
+}
+
+/// The checkmark a menu item showing `step` needs when `chosen` is picked, if it doesn't show it now.
+fn fix_mark(checked: bool, step: u64, chosen: u64) -> Option<bool> {
+    (checked != (step == chosen)).then_some(step == chosen)
 }
 
 /// Saves both menu choices, so changing one keeps the other.
@@ -246,6 +253,15 @@ mod tests {
         assert!(!due(Some(&prev), 106 * DAY, 25 * GB - 1, 5 * GB));
         assert!(due(Some(&prev), 107 * DAY, 20 * GB, 5 * GB));
         assert!(due(Some(&prev), 101 * DAY, 25 * GB, 5 * GB));
+    }
+
+    #[test]
+    fn checkmarks_follow_the_choice() {
+        // Clicking the chosen entry again: macOS unchecked it, put the mark back.
+        assert_eq!(fix_mark(false, 5, 5), Some(true));
+        assert_eq!(fix_mark(true, 10, 5), Some(false));
+        assert_eq!(fix_mark(true, 5, 5), None);
+        assert_eq!(fix_mark(false, 10, 5), None);
     }
 
     fn grower(name: &'static str, grew: u64, base_age: u64) -> Grower {
