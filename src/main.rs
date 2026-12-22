@@ -1,8 +1,11 @@
 mod ai;
 mod app;
+mod change;
 mod classify;
 mod logo;
+mod reclaim;
 mod scan;
+mod search;
 mod store;
 mod targets;
 mod theme;
