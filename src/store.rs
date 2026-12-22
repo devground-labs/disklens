@@ -117,6 +117,11 @@ pub fn load() -> Vec<Snapshot> {
     parse_list(fs::read(file())).unwrap_or_default()
 }
 
+/// False when history.json couldn't be read at launch: scans aren't saved this session.
+pub fn saving() -> bool {
+    !NO_SAVE.load(Ordering::Relaxed)
+}
+
 pub fn save(history: &[Snapshot]) {
     if NO_SAVE.load(Ordering::Relaxed) {
         return;

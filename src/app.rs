@@ -143,6 +143,15 @@ fn ago(secs: u64) -> String {
     }
 }
 
+/// Status bar end: how many scans are kept, or that this session's scans aren't.
+fn saved_text(saving: bool, n: usize) -> String {
+    match (saving, n) {
+        (false, _) => "not saved this session".into(),
+        (true, 1) => "1 snapshot saved".into(),
+        (true, n) => format!("{n} snapshots saved"),
+    }
+}
+
 fn fmt_delta(d: i64, p: &Pal) -> (String, Color32) {
     if d.abs() < 10_000_000 {
         return ("~0".into(), p.muted);
@@ -705,7 +714,7 @@ impl App {
                     ui.label(RichText::new(format!("Scanning {} ({d}/{t})", pr.current.lock().unwrap())).size(12.0).color(p.muted));
                 }
                 (None, Some(s)) => {
-                    ui.label(RichText::new(format!("Last scan {} · took {}s · {} snapshots saved", ago(scan::now().saturating_sub(s.ts)), s.secs, self.history.len())).size(12.0).color(p.muted));
+                    ui.label(RichText::new(format!("Last scan {} · took {}s · {}", ago(scan::now().saturating_sub(s.ts)), s.secs, saved_text(store::saving(), self.history.len()))).size(12.0).color(p.muted));
                 }
                 _ => {}
             }
@@ -1731,6 +1740,13 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_wording() {
+        assert_eq!(saved_text(true, 1), "1 snapshot saved");
+        assert_eq!(saved_text(true, 12), "12 snapshots saved");
+        assert_eq!(saved_text(false, 1), "not saved this session");
+    }
 
     #[test]
     fn row_clicks() {
