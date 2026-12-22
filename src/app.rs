@@ -87,6 +87,8 @@ pub struct App {
     group: Option<Group>,
     show_all_items: bool,
     range: history::Range,
+    /// History: list every cleanup instead of the most recent few.
+    freed_show_all: bool,
     disk_log: Vec<store::DiskSample>,
     disk_log_at: u64,
     /// Last disk reading (empty if it failed) and when it was taken.
@@ -499,6 +501,7 @@ impl App {
             group: args.group.and_then(|i| Group::ALL.get(i).copied()),
             show_all_items: false,
             range: history::Range::All,
+            freed_show_all: false,
             disk_log: vec![],
             disk_log_at: 0,
             live: scan::Disk::default(),

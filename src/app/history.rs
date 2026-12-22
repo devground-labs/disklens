@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 
 /// A drop in used space this large between two consecutive points counts as a cleanup.
 const MIN_FREED: u64 = 1_000_000_000;
+/// Cleanups listed under "Space freed" before "Show all".
+const FREED_ROWS: usize = 8;
 /// Per-location changes smaller than this are left out of the explanations.
 const MIN_TARGET_DELTA: i64 = 200_000_000;
 
@@ -334,27 +336,46 @@ impl App {
             ui.add_space(12.0);
             ui.columns(2, |c| {
                 card(&mut c[0], p, |ui| {
-                    caption(ui, p, "Space freed");
+                    ui.horizontal(|ui| {
+                        caption(ui, p, "Space freed");
+                        if !events.is_empty() {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new("hover a row for details").size(11.5).color(p.muted));
+                            });
+                        }
+                    });
                     ui.add_space(4.0);
                     if events.is_empty() {
                         ui.label(RichText::new("No drops of 1 GB or more in this range.").color(p.muted));
                     }
-                    for e in events.iter().rev() {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("−{}", fmt_bytes(e.freed))).size(16.0).strong().color(p.good));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{} → {}", fmt_time(e.from), fmt_clock(e.ts))).size(11.5).color(p.muted));
-                            });
-                        });
+                    // One line per drop, newest first; exact times and the full source are on hover.
+                    let limit = if self.freed_show_all { events.len() } else { FREED_ROWS };
+                    for e in events.iter().rev().take(limit) {
                         let why = if e.top.is_empty() {
-                            "No scan right before and after, so the source isn't known.".to_string()
+                            "Source unknown: no scan right before and after.".to_string()
                         } else {
                             e.top.iter().map(|(n, d)| format!("{n} −{}", fmt_bytes(d.unsigned_abs()))).collect::<Vec<_>>().join(" · ")
                         };
-                        ui.label(RichText::new(why).size(12.0).color(p.muted));
+                        let resp = ui
+                            .horizontal(|ui| {
+                                ui.add_sized(Vec2::new(78.0, 20.0), egui::Label::new(RichText::new(format!("−{}", fmt_bytes(e.freed))).monospace().size(12.5).strong().color(p.good)));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(fmt_day(e.ts)).size(11.5).color(p.muted));
+                                    ui.add_space(8.0);
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        ui.add(egui::Label::new(RichText::new(&why).size(12.0).color(if e.top.is_empty() { p.muted } else { p.text })).truncate());
+                                    });
+                                });
+                            })
+                            .response;
+                        resp.on_hover_text(format!("−{} freed\n{} → {}\n{why}", fmt_bytes(e.freed), fmt_time(e.from), fmt_clock(e.ts)));
+                    }
+                    if events.len() > FREED_ROWS {
                         ui.add_space(4.0);
-                        ui.separator();
+                        let label = if self.freed_show_all { "Show fewer".to_string() } else { format!("Show all {} drops", events.len()) };
+                        if ui.small_button(label).clicked() {
+                            self.freed_show_all = !self.freed_show_all;
+                        }
                     }
                 });
                 card(&mut c[1], p, |ui| {
