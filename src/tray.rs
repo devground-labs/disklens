@@ -190,7 +190,7 @@ fn save_settings(sh: &Shared) {
 /// Whether a location that grew fast should be named again. `bytes` is its size now, `min` the alert amount.
 /// Yes if it never was, a week has passed, or it grew by another full amount since.
 fn due(prev: Option<&store::Alerted>, now_ts: u64, bytes: u64, min: u64) -> bool {
-    prev.is_none_or(|a| now_ts >= a.ts + WEEK || bytes >= a.bytes + min)
+    prev.is_none_or(|a| now_ts >= a.ts.saturating_add(WEEK) || bytes >= a.bytes.saturating_add(min))
 }
 
 /// "in the last 8 days", "in the last day", "in the last 5 hours", "in the last hour".
@@ -253,6 +253,9 @@ mod tests {
         assert!(!due(Some(&prev), 106 * DAY, 25 * GB - 1, 5 * GB));
         assert!(due(Some(&prev), 107 * DAY, 20 * GB, 5 * GB));
         assert!(due(Some(&prev), 101 * DAY, 25 * GB, 5 * GB));
+        // A hand-edited alerts.json can't make it overflow.
+        let odd = store::Alerted { ts: u64::MAX, bytes: u64::MAX };
+        assert!(!due(Some(&odd), 100 * DAY, 20 * GB, 5 * GB));
     }
 
     #[test]
