@@ -85,9 +85,10 @@ fn open_list<T: DeserializeOwned>(path: &Path, ts: u64) -> Result<(Vec<T>, Optio
     }
 }
 
-fn write_list<T: serde::Serialize>(path: &Path, list: &[T]) {
+/// Writes a temp file and renames it, so a failed write never leaves the real file cut short.
+fn write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T) {
     let tmp = path.with_extension("json.tmp");
-    if let Ok(json) = serde_json::to_vec(list) {
+    if let Ok(json) = serde_json::to_vec(value) {
         if fs::write(&tmp, json).is_ok() {
             let _ = fs::rename(tmp, path);
         }
@@ -127,7 +128,7 @@ pub fn save(history: &[Snapshot]) {
         return;
     }
     let start = history.len().saturating_sub(MAX_SNAPSHOTS);
-    write_list(&file(), &history[start..]);
+    write_json(&file(), &history[start..]);
 }
 
 /// Missing fields (an older settings file) get their defaults.
@@ -155,9 +156,7 @@ pub fn load_settings() -> Settings {
 }
 
 pub fn save_settings(s: &Settings) {
-    if let Ok(json) = serde_json::to_vec(s) {
-        let _ = fs::write(settings_file(), json);
-    }
+    write_json(&settings_file(), s);
 }
 
 /// When a location was last named in a growth alert: the latest scan's time and its size then.
@@ -207,7 +206,7 @@ pub fn append_disk_sample(s: DiskSample) {
     let Ok((mut log, _)) = open_list::<DiskSample>(&f, s.ts) else { return };
     log.push(s);
     let start = log.len().saturating_sub(MAX_SAMPLES);
-    write_list(&f, &log[start..]);
+    write_json(&f, &log[start..]);
 }
 
 #[cfg(test)]
@@ -285,9 +284,21 @@ mod tests {
         assert_eq!(fs::read(t.0.join("history.broken-20261222.json")).unwrap(), b"older");
         assert!(!f.exists());
         // A new history can be written; the kept file stays.
-        write_list(&f, &[Snapshot { ts: 5, ..Default::default() }]);
+        write_json(&f, &[Snapshot { ts: 5, ..Default::default() }]);
         assert_eq!(open_list::<Snapshot>(&f, TS).unwrap().0[0].ts, 5);
         assert_eq!(fs::read(&moved).unwrap(), b"not json");
+    }
+
+    #[test]
+    fn settings_written_whole() {
+        let t = Tmp::new("settings");
+        let f = t.0.join("settings.json");
+        fs::write(&f, br#"{"threshold_gb":20,"growth_gb":5}"#).unwrap();
+        let s = Settings { threshold_gb: 0, growth_gb: 0 };
+        write_json(&f, &s);
+        assert_eq!(serde_json::from_slice::<Settings>(&fs::read(&f).unwrap()).unwrap(), s);
+        // No temp file is left next to it.
+        assert_eq!(fs::read_dir(&t.0).unwrap().count(), 1);
     }
 
     #[test]
