@@ -58,6 +58,10 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Items saved per broken-down location, and installers saved; the smallest are cut.
+pub const MAX_ITEMS: usize = 80;
+pub const MAX_INSTALLERS: usize = 200;
+
 type Seen = Mutex<HashSet<(u64, u64)>>;
 
 /// Allocated size of `path` (like `du -skx`): stays on one filesystem, counts hard links once.
@@ -176,7 +180,7 @@ fn find_installers() -> (Vec<Item>, u64) {
     if let Ok(rd) = fs::read_dir("/Applications") {
         found.extend(rd.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Install macOS"))));
     }
-    top_items(found, 200)
+    top_items(found, MAX_INSTALLERS)
 }
 
 fn scan_target(t: &targets::Target) -> TargetResult {
@@ -192,7 +196,7 @@ fn scan_target(t: &targets::Target) -> TargetResult {
                 }
             }
             r.items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
-            r.items.truncate(80);
+            r.items.truncate(MAX_ITEMS);
         }
         Kind::Paths => {
             for p in t.paths {
