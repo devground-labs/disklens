@@ -2,7 +2,7 @@
 
 What's new in each version of DiskLens.
 
-## Coming next
+## 0.3.0 (December 27, 2026)
 
 ### New
 - **Search finds apps.** Type an app name like "zoom" to see every place it keeps files, not just locations with that name.
